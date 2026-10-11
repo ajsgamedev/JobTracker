@@ -3,6 +3,9 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<!-- iPhone/iPad: "Add to Home Screen" opens as its own app (iOS 26 does this anyway), which Safari's 7-day data clean-up leaves alone. -->
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Job Log" />
 <title>Job Search Log</title>
 <style>
   /* Fonts are embedded so the page makes no network requests (a remote Google Fonts
@@ -417,8 +420,9 @@ const ACCENT_TEXT = "var(--accent-text)";
 const DEFAULT_ACCENT = "#F0B429";
 const STALE_COLOR = "#C1502E";
 const STALE_THRESHOLD_DAYS = 14;
-// Unsolicited applications have no hiring process on a clock — two weeks of silence is normal.
-const SPECULATIVE_STALE_DAYS = 30;
+// Unsolicited applications have no hiring process on a clock: months of silence is normal, so the
+// nudge comes late and really asks "fancy another go?" rather than "chase them".
+const SPECULATIVE_STALE_DAYS = 90;
 const STALE_TRACKED_STATUSES = ["Applied", "Speculative", "In Progress"];
 const LIGHT = {
   pageBg: "#FAFAF7",
@@ -485,9 +489,16 @@ function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 // Local calendar date. toISOString() is UTC, which in Germany is still "yesterday" until 01:00/02:00.
-function todayISO() {
-  const d = new Date();
+function isoDate(d) {
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+function todayISO() {
+  return isoDate(new Date());
+}
+function todayPlusDays(n) {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  return isoDate(d);
 }
 // Clicking into an empty date field starts it at today. Wired to pointerdown, not focus,
 // so tabbing past a field never fills in a date nobody chose.
@@ -496,7 +507,30 @@ function todayIfEmpty(value, setter) {
     if (!value) setter(todayISO());
   };
 }
+/* ---------- Apple browsers ----------
+   Safari deletes a site's saved data after 7 days of browser use without a visit (WebKit's
+   tracking protection). iPhone/iPad browsers all run on WebKit, so they get the same note.
+   Home Screen and Dock web apps are exempt, and the downloaded file (file://) isn't a site. */
+const IOS_WEB_APP = navigator.standalone === true && navigator.maxTouchPoints > 0;
+const SHOW_APPLE_STORAGE_NOTE = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Android/.test(navigator.userAgent) && !navigator.standalone && !matchMedia("(display-mode: standalone)").matches && /^https?:$/.test(location.protocol);
 function downloadFile(filename, text, type) {
+  // An iPhone/iPad Home Screen app opens downloads full-screen with no way back (WebKit bug),
+  // so hand the file to the share sheet instead, which offers "Save to Files".
+  if (IOS_WEB_APP && navigator.canShare) {
+    const file = new File([text], filename, {
+      type
+    });
+    if (navigator.canShare({
+      files: [file]
+    })) {
+      navigator.share({
+        files: [file]
+      }).catch(e => {
+        if (e.name !== "AbortError") alert("Couldn't open the share sheet. Please try again.");
+      });
+      return;
+    }
+  }
   const url = URL.createObjectURL(new Blob([text], {
     type
   }));
@@ -591,6 +625,7 @@ function withIds(list) {
   return list.map(a => ({
     followUpDate: "",
     applicationDeadline: "",
+    snoozedUntil: "",
     archived: false,
     notes: "",
     jobDescription: "",
@@ -635,10 +670,17 @@ function daysSince(iso) {
 function lastUpdatedOf(app) {
   return app.lastUpdated || app.dateApplied;
 }
+// "Not now" in the panel parks an entry until this date. It deliberately does NOT touch
+// lastUpdated, which has to keep meaning "something actually happened" — it feeds the report.
+function isSnoozed(app) {
+  const days = daysSince(app.snoozedUntil);
+  return !!app.snoozedUntil && days !== null && days < 0;
+}
 function isStale(app) {
   const days = daysSince(lastUpdatedOf(app));
   const limit = app.status === "Speculative" ? SPECULATIVE_STALE_DAYS : STALE_THRESHOLD_DAYS;
-  return days !== null && days >= limit && STALE_TRACKED_STATUSES.includes(app.status);
+  // Snoozed entries drop out of everything that nags: the panel, the header count, the list marker.
+  return days !== null && days >= limit && STALE_TRACKED_STATUSES.includes(app.status) && !isSnoozed(app);
 }
 function ordinal(n) {
   const s = ["th", "st", "nd", "rd"];
@@ -692,6 +734,7 @@ function emptyApp() {
     notes: "",
     followUpDate: "",
     applicationDeadline: "",
+    snoozedUntil: "",
     archived: false,
     contactName: "",
     contactEmail: "",
@@ -1359,6 +1402,7 @@ function JobTracker() {
   const [toast, setToast] = useState(null);
   const [lastExport, setLastExport] = useState(null);
   const [backupDismissed, setBackupDismissed] = useState(false);
+  const [appleNoteDismissed, setAppleNoteDismissed] = useState(true);
   const [profile, setProfile] = useState({
     name: "",
     headline: ""
@@ -1382,11 +1426,15 @@ function JobTracker() {
             postingSnapshot: "",
             events: [],
             applicationDeadline: "",
+            snoozedUntil: "",
             archived: false,
             ...a,
             id: a.id || uid()
           }));
           setApps(loadedApps);
+          // Ask the browser to keep this data through storage clean-ups. Chrome and Home Screen apps
+          // can say yes; a Safari tab says no (hence the note). Only once there's data: Firefox asks the user.
+          if (loadedApps.length && navigator.storage && navigator.storage.persist) navigator.storage.persist();
           // Persist one-time repairs (old interview dates, missing ids) so the new ids stay stable.
           if (parsed.some(a => a.interviewDate || !a.id)) await storage.set("applications", JSON.stringify(loadedApps));
         } else {
@@ -1411,6 +1459,8 @@ function JobTracker() {
           setAccent(ac.value);
           applyAccent(ac.value);
         }
+        const an = await storage.get("appleNoteDismissed");
+        setAppleNoteDismissed(!!(an && an.value));
       } catch (e) {
         console.error("Failed to load saved data, starting fresh:", e);
         setApps(withIds(SEED_DATA));
@@ -1500,6 +1550,27 @@ function JobTracker() {
       lastUpdated: todayISO()
     } : a));
     setToast("Marked as No Reply.");
+  }
+  // "Not now": park it, without pretending anything happened today.
+  function handleSnooze(id) {
+    const app = apps.find(a => a.id === id);
+    const until = todayPlusDays(app && app.status === "Speculative" ? SPECULATIVE_SNOOZE_DAYS : SNOOZE_DAYS);
+    persist(apps.map(a => a.id === id ? {
+      ...a,
+      snoozedUntil: until
+    } : a));
+    setToast(`Quiet until ${formatDate(until)} — nothing else changed.`);
+  }
+  function handleResumeSnooze(id) {
+    persist(apps.map(a => a.id === id ? {
+      ...a,
+      snoozedUntil: ""
+    } : a));
+    setDetail(d => d && d.id === id ? {
+      ...d,
+      snoozedUntil: ""
+    } : d);
+    setToast("Reminders back on.");
   }
   function handleExport() {
     const payload = {
@@ -1734,13 +1805,21 @@ function JobTracker() {
     dismissed: backupDismissed,
     onDismiss: () => setBackupDismissed(true),
     onExport: handleExport
+  }), SHOW_APPLE_STORAGE_NOTE && !appleNoteDismissed && /*#__PURE__*/React.createElement(AppleStorageNote, {
+    t: t,
+    onExport: handleExport,
+    onDismiss: () => {
+      setAppleNoteDismissed(true);
+      storage.set("appleNoteDismissed", "1");
+    }
   }), view === "dashboard" && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement(ActionNeededPanel, {
     t: t,
     apps: apps.filter(a => !a.archived),
     onOpen: a => setDetail(a),
     onBump: handleMarkUpdatedToday,
     onMarkNoReply: handleMarkNoReply,
-    onMarkStepDone: handleMarkStepDone
+    onMarkStepDone: handleMarkStepDone,
+    onSnooze: handleSnooze
   }), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "grid",
@@ -1882,6 +1961,7 @@ function JobTracker() {
       setDetail(null);
     },
     onDeleteRequest: () => setConfirmDelete(detail),
+    onResumeSnooze: () => handleResumeSnooze(detail.id),
     onAddEvent: ev => {
       const next = apps.map(a => a.id === detail.id ? withEvent(a, ev) : a);
       persist(next);
@@ -2048,12 +2128,79 @@ function BackupBanner({
     size: 16
   })));
 }
+// Shown in Safari tabs (see SHOW_APPLE_STORAGE_NOTE). Dismissal is saved, so if Safari ever
+// clears the data, the note comes back with it.
+function AppleStorageNote({
+  t,
+  onExport,
+  onDismiss
+}) {
+  return /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 12,
+      flexWrap: "wrap",
+      background: t.cardBg,
+      border: `1px solid ${t.border}`,
+      borderLeft: `4px solid ${ACCENT}`,
+      borderRadius: 10,
+      padding: "10px 14px",
+      marginBottom: 16
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: "1 1 280px",
+      fontSize: 13,
+      color: t.ink,
+      lineHeight: 1.45
+    }
+  }, /*#__PURE__*/React.createElement("strong", null, "Using Safari, an iPhone or an iPad?"), " Apple's browsers can delete this page's saved data after 7 days of browsing without a visit. To keep it safe, add the page to your Home Screen (Share → Add to Home Screen) or, on a Mac, to the Dock (File → Add to Dock). The added app keeps its own data, so download a backup here and import it there."), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 4,
+      marginLeft: "auto"
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "jt-btn",
+    onClick: onExport,
+    style: {
+      padding: "7px 14px",
+      borderRadius: 8,
+      border: "none",
+      background: ACCENT,
+      color: ACCENT_TEXT,
+      fontSize: 13,
+      fontWeight: 600,
+      whiteSpace: "nowrap"
+    }
+  }, "Download backup"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "jt-btn",
+    "aria-label": "Dismiss note about Apple browsers",
+    onClick: onDismiss,
+    style: {
+      border: "none",
+      background: "none",
+      color: t.muted,
+      padding: 4
+    }
+  }, /*#__PURE__*/React.createElement(IconX, {
+    size: 16
+  }))));
+}
 
 /* ---------- action needed panel ---------- */
 const PANEL_LOOKAHEAD_DAYS = 7;
 const NO_REPLY_CUTOFF_DAYS = 40;
 // Holding entries move on their timescale, not ours — tune if 2 months feels wrong.
 const HOLDING_CHECK_IN_DAYS = 60;
+// How much quiet "Not now" buys. Speculative gets longer: there is nothing to chase there, so
+// the next prompt is only worth having once the company's situation could have changed.
+const SNOOZE_DAYS = 30;
+const SPECULATIVE_SNOOZE_DAYS = 90;
 const PANEL_INACTIVE_STATUSES = ["Rejected", "Withdrawn", "Offer"];
 // What "Archive closed" sweeps up: finished, with nothing left to act on.
 const CLOSED_STATUSES = ["Rejected", "No Reply", "Withdrawn"];
@@ -2316,7 +2463,9 @@ function PanelRow({
   icon,
   onOpen,
   action,
-  actionLabel
+  actionLabel,
+  altAction,
+  altLabel
 }) {
   const a = item.app;
   return /*#__PURE__*/React.createElement("div", {
@@ -2351,12 +2500,19 @@ function PanelRow({
       fontSize: 12.5,
       color: metaColor || t.muted
     }
-  }, meta)), action && /*#__PURE__*/React.createElement("button", {
+  }, meta)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      flexShrink: 0
+    }
+  }, [[altAction, altLabel], [action, actionLabel]].map(([fn, label], i) => fn && /*#__PURE__*/React.createElement("button", {
+    key: i,
     type: "button",
     className: "jt-btn",
     onClick: e => {
       e.stopPropagation();
-      action(a);
+      fn(a);
     },
     style: {
       padding: "4px 10px",
@@ -2367,7 +2523,7 @@ function PanelRow({
       fontSize: 12,
       whiteSpace: "nowrap"
     }
-  }, actionLabel));
+  }, label))));
 }
 function ActionNeededPanel({
   t,
@@ -2375,7 +2531,8 @@ function ActionNeededPanel({
   onOpen,
   onBump,
   onMarkNoReply,
-  onMarkStepDone
+  onMarkStepDone,
+  onSnooze
 }) {
   const items = useMemo(() => buildActionItems(apps), [apps]);
   if (items.total === 0) return null;
@@ -2488,7 +2645,9 @@ function ActionNeededPanel({
     meta: `${it.app.status} · no update in ${it.days} days`,
     onOpen: onOpen,
     action: it.suggestNoReply ? a => onMarkNoReply(a.id) : a => onBump(a.id),
-    actionLabel: it.suggestNoReply ? "Mark as No Reply" : "Bump to today"
+    actionLabel: it.suggestNoReply ? "Mark as No Reply" : "Bump to today",
+    altAction: a => onSnooze(a.id),
+    altLabel: "Not now"
   }))), items.checkIn.length > 0 && /*#__PURE__*/React.createElement("div", null, sectionLabel("Worth a check-in", STATUS_COLOR["Talent Pool"]), items.checkIn.map(it => /*#__PURE__*/React.createElement(PanelRow, {
     key: it.app.id,
     t: t,
@@ -3552,7 +3711,8 @@ function DetailModal({
   onMarkUpdated,
   onAddEvent,
   onRemoveEvent,
-  onToggleArchive
+  onToggleArchive,
+  onResumeSnooze
 }) {
   const [evLabel, setEvLabel] = useState("");
   const [evDate, setEvDate] = useState("");
@@ -3579,6 +3739,7 @@ function DetailModal({
     setEvDate("");
   }
   const stale = isStale(app);
+  const snoozed = isSnoozed(app);
   const days = daysSince(lastUpdatedOf(app));
   return /*#__PURE__*/React.createElement(ModalShell, {
     t: t,
@@ -3639,7 +3800,41 @@ function DetailModal({
   }), app.salaryExpectation && /*#__PURE__*/React.createElement(Pill, {
     t: t,
     label: app.salaryExpectation
-  })), stale && /*#__PURE__*/React.createElement("div", {
+  })), snoozed && /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 10,
+      marginBottom: 18,
+      padding: "8px 12px",
+      borderRadius: 8,
+      background: t.cardDim
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 6,
+      color: t.muted,
+      fontSize: 13
+    }
+  }, /*#__PURE__*/React.createElement(IconClock, {
+    size: 14
+  }), " Reminders paused until ", formatDate(app.snoozedUntil), "."), /*#__PURE__*/React.createElement("button", {
+    onClick: onResumeSnooze,
+    className: "jt-btn",
+    style: {
+      border: `1px solid ${t.border}`,
+      background: t.cardBg,
+      color: t.ink,
+      borderRadius: 6,
+      padding: "5px 10px",
+      fontSize: 12,
+      fontWeight: 600,
+      flexShrink: 0
+    }
+  }, "Resume")), stale && /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       alignItems: "center",

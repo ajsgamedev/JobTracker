@@ -16,11 +16,12 @@ Your applications are saved in your browser's local storage, on your own compute
 
 - **Back it up.** Use **Export → Export data (.json)** now and then; the app reminds you every 14 days. Clearing your browser data deletes your entries.
 - **It doesn't sync.** A different browser or computer starts empty. Import your backup file there to carry your entries over.
+- **Safari, iPhone and iPad:** Apple's browsers can delete a site's saved data after 7 days of browsing without a visit. Add the page to your Home Screen, or to the Dock on a Mac, and it keeps its data. The app shows a note explaining how.
 
 ## What it does
 
 - Track each application from **To Apply** through **Applied** or **Speculative**, numbered interview rounds, and the outcome. **Talent Pool** and **On Hold** cover processes that are parked rather than dead.
-- An **Action Needed** panel for closing deadlines, overdue follow-ups, upcoming interviews, and applications that have gone quiet. Speculative applications wait 30 days before nudging you, not 14.
+- An **Action Needed** panel for closing deadlines, overdue follow-ups, upcoming interviews, and applications that have gone quiet. **Not now** quiets an entry for a while without pretending you contacted anyone. Speculative applications wait 90 days before nudging you at all.
 - A **funnel** showing your response rate by application method and how far you get through interview rounds.
 - A **flow diagram** (a Sankey chart) of where your applications went: no reply, rejected after the 2nd interview, offer, and so on. Hover over an end point to see which companies are in it. Save it as an image to share; the image doesn't include company names.
 - **Archive** finished applications to keep your list short; they still count in your stats and report.

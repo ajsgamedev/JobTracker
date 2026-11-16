@@ -6,7 +6,11 @@
 <!-- iPhone/iPad: "Add to Home Screen" opens as its own app (iOS 26 does this anyway), which Safari's 7-day data clean-up leaves alone. -->
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="Job Log" />
+<!-- Home Screen icon: iOS needs a real PNG file, so this one lives next to the page (hosted only). -->
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
 <title>Job Search Log</title>
+<!-- Tab icon (favicon): the briefcase on the default amber, inline so it works offline. -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23F0B429'/%3E%3Cg transform='translate(4 4)' fill='none' stroke='%23231F14' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='8' width='20' height='13' rx='2'/%3E%3Cpath d='M8 8V5.5a2 2 0 012-2h4a2 2 0 012 2V8'/%3E%3C/g%3E%3C/svg%3E" />
 <style>
   /* Fonts are embedded so the page makes no network requests (a remote Google Fonts
      load sends every visitor's IP to Google). Latin + Latin-ext subsets, variable woff2.

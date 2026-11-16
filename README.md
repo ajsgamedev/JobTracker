@@ -12,7 +12,7 @@ Or download `job_tracker.html` and open it locally; it works fully offline. Eith
 
 ## Your data stays with you
 
-Your applications are saved in your browser's local storage, on your own computer, and are never sent anywhere. The page makes no network requests at all, so it also works offline. That also means:
+Your applications are saved in your browser's local storage, on your own computer, and are never sent anywhere. The page makes no network requests, apart from loading its own icon from the same site, so it also works offline. That also means:
 
 - **Back it up.** Use **Export → Export data (.json)** now and then; the app reminds you every 14 days. Clearing your browser data deletes your entries.
 - **It doesn't sync.** A different browser or computer starts empty. Import your backup file there to carry your entries over.

@@ -21,13 +21,13 @@ Your applications are saved in your browser's local storage, on your own compute
 ## What it does
 
 - Track each application from **To Apply** through **Applied** or **Speculative**, numbered interview rounds, and the outcome. **Talent Pool** and **On Hold** cover processes that are parked rather than dead.
-- An **Action Needed** panel for closing deadlines, overdue follow-ups, upcoming interviews, and applications that have gone quiet. **Not now** quiets an entry for a while without pretending you contacted anyone. Speculative applications wait 90 days before nudging you at all.
+- An **Action Needed** panel for closing deadlines, overdue follow-ups, upcoming interviews, and applications that have gone quiet. **Not now** quiets an entry for a while without pretending you contacted anyone, and **Remind me…** lets you pick your own date, such as "they'll be hiring again in January". Speculative applications wait 90 days before nudging you at all.
 - A **funnel** showing your response rate by application method and how far you get through interview rounds.
 - A **flow diagram** (a Sankey chart) of where your applications went: no reply, rejected after the 2nd interview, offer, and so on. Hover over an end point to see which companies are in it. Save it as an image to share; the image doesn't include company names.
 - **Archive** finished applications to keep your list short; they still count in your stats and report.
 - **Add interviews to your calendar**: each upcoming step can be downloaded as a calendar event.
 - **Pick your own app colour** under Export → Your details, or paste one in as `rgb(30, 58, 95)` or `#1E3A5F`.
-- **Job application report:** a dated, printable list of your applications for any date range, with summary charts. Useful as proof of job-search activity. You can also download the same range as a spreadsheet (.csv) that opens in Excel.
+- **Job application report:** a dated, printable list of your applications for any date range, grouped by month with the newest first, with summary numbers and charts. Useful as proof of job-search activity. You can also download the same range as a spreadsheet (.csv) that opens in Excel.
 
 ## Screenshots
 
@@ -41,7 +41,7 @@ All companies and people shown are made up.
 
 <p>
   <img src="screenshots/phone-dark.png" alt="The dashboard on a phone in dark mode" width="260">
-  <img src="screenshots/report.png" alt="The printable job application report with monthly and per-status charts above a dated table of applications" width="440">
+  <img src="screenshots/report.png" alt="The printable job application report: summary numbers, applications per month, outcomes, and a table of applications grouped by month, newest first" width="440">
 </p>
 
 **The whole dashboard**, including the funnel and the flow diagram at the bottom:

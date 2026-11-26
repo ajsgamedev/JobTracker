@@ -41,8 +41,13 @@
   @media print {
     .no-print { display: none !important; }
     .print-only { display: block !important; }
-    #root > div { background: #fff !important; }
+    html, body, #root > div { background: #fff !important; }
+    /* Chrome's print dialog leaves "Background graphics" off by default, which would drop every
+       bar, dot and shaded row in the report. exact = print them anyway. */
+    .print-only { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .print-only tr { break-inside: avoid; }
   }
+  @page { margin: 14mm 12mm; }
   .print-only { display: none; }
 </style>
 </head>
@@ -680,11 +685,18 @@ function isSnoozed(app) {
   const days = daysSince(app.snoozedUntil);
   return !!app.snoozedUntil && days !== null && days < 0;
 }
+// A follow-up reminder you set yourself replaces the automatic nags until it comes due: you have
+// already planned the next contact (e.g. "On hold, they'll be back in the new year").
+function hasReminderAhead(app) {
+  const days = daysSince(app.followUpDate);
+  return !!app.followUpDate && days !== null && days < 0;
+}
 function isStale(app) {
   const days = daysSince(lastUpdatedOf(app));
   const limit = app.status === "Speculative" ? SPECULATIVE_STALE_DAYS : STALE_THRESHOLD_DAYS;
-  // Snoozed entries drop out of everything that nags: the panel, the header count, the list marker.
-  return days !== null && days >= limit && STALE_TRACKED_STATUSES.includes(app.status) && !isSnoozed(app);
+  // Snoozed entries, and ones with your own reminder still ahead, drop out of everything that nags:
+  // the panel, the header count, the list marker.
+  return days !== null && days >= limit && STALE_TRACKED_STATUSES.includes(app.status) && !isSnoozed(app) && !hasReminderAhead(app);
 }
 function ordinal(n) {
   const s = ["th", "st", "nd", "rd"];
@@ -1565,6 +1577,23 @@ function JobTracker() {
     } : a));
     setToast(`Quiet until ${formatDate(until)} — nothing else changed.`);
   }
+  // Your own reminder date. Only followUpDate changes: nothing happened today.
+  function handleSetReminder(id, date) {
+    persist(apps.map(a => a.id === id ? {
+      ...a,
+      followUpDate: date
+    } : a));
+    setToast(`Reminder set for ${formatDate(date)}.`);
+  }
+  // The follow-up happened: clear the reminder and record today as real activity.
+  function handleFollowUpDone(id) {
+    persist(apps.map(a => a.id === id ? {
+      ...a,
+      followUpDate: "",
+      lastUpdated: todayISO()
+    } : a));
+    setToast("Follow-up done.");
+  }
   function handleResumeSnooze(id) {
     persist(apps.map(a => a.id === id ? {
       ...a,
@@ -1653,7 +1682,7 @@ function JobTracker() {
   })).filter(d => d.count > 0), [stats]);
   const submittedApps = useMemo(() => apps.filter(a => a.status !== "To Apply"), [apps]);
   const funnelStats = useMemo(() => buildFunnelStats(submittedApps), [submittedApps]);
-  const exportApps = useMemo(() => apps.filter(a => a.status !== "To Apply" && a.dateApplied && a.dateApplied >= exportFrom && a.dateApplied <= exportTo).sort((a, b) => (a.dateApplied || "").localeCompare(b.dateApplied || "")), [apps, exportFrom, exportTo]);
+  const exportApps = useMemo(() => apps.filter(a => a.status !== "To Apply" && a.dateApplied && a.dateApplied >= exportFrom && a.dateApplied <= exportTo).sort((a, b) => b.dateApplied.localeCompare(a.dateApplied)), [apps, exportFrom, exportTo]);
   function triggerPrint() {
     // Browsers name the saved PDF after the page title.
     const prev = document.title;
@@ -1823,7 +1852,9 @@ function JobTracker() {
     onBump: handleMarkUpdatedToday,
     onMarkNoReply: handleMarkNoReply,
     onMarkStepDone: handleMarkStepDone,
-    onSnooze: handleSnooze
+    onSnooze: handleSnooze,
+    onSetReminder: handleSetReminder,
+    onFollowUpDone: handleFollowUpDone
   }), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "grid",
@@ -2284,7 +2315,7 @@ function buildActionItems(apps) {
     });
   });
   active.forEach(a => {
-    if (claimed.has(a.id) || !HOLDING_STATUSES.includes(a.status)) return;
+    if (claimed.has(a.id) || !HOLDING_STATUSES.includes(a.status) || isSnoozed(a) || hasReminderAhead(a)) return;
     const quiet = daysSince(lastUpdatedOf(a));
     if (quiet !== null && quiet >= HOLDING_CHECK_IN_DAYS) {
       checkIn.push({
@@ -2459,6 +2490,63 @@ function sankeyLayout(spine, width) {
     flows
   };
 }
+// A panel button that opens the browser's own date picker. The real <input type="date"> sits
+// invisibly over the button, so the picker opens next to it.
+function DatePickButton({
+  t,
+  label,
+  onPick
+}) {
+  const ref = useRef(null);
+  return /*#__PURE__*/React.createElement("span", {
+    onClick: e => e.stopPropagation(),
+    style: {
+      position: "relative",
+      display: "inline-flex"
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "jt-btn",
+    onClick: () => {
+      const el = ref.current;
+      try {
+        el.showPicker();
+      } catch (e) {
+        // Browsers without showPicker() (Safari before 16) open the picker on a plain click.
+        el.focus();
+        el.click();
+      }
+    },
+    style: {
+      padding: "4px 10px",
+      borderRadius: 6,
+      border: `1px solid ${t.border}`,
+      background: t.cardDim,
+      color: t.ink,
+      fontSize: 12,
+      whiteSpace: "nowrap"
+    }
+  }, label), /*#__PURE__*/React.createElement("input", {
+    ref: ref,
+    type: "date",
+    min: todayPlusDays(1),
+    tabIndex: -1,
+    "aria-hidden": "true",
+    onChange: e => {
+      const v = e.target.value;
+      e.target.value = "";
+      if (v) onPick(v);
+    },
+    style: {
+      position: "absolute",
+      inset: 0,
+      width: "100%",
+      height: "100%",
+      opacity: 0,
+      pointerEvents: "none"
+    }
+  }));
+}
 function PanelRow({
   t,
   item,
@@ -2469,7 +2557,9 @@ function PanelRow({
   action,
   actionLabel,
   altAction,
-  altLabel
+  altLabel,
+  onPickDate,
+  pickLabel
 }) {
   const a = item.app;
   return /*#__PURE__*/React.createElement("div", {
@@ -2510,7 +2600,11 @@ function PanelRow({
       gap: 6,
       flexShrink: 0
     }
-  }, [[altAction, altLabel], [action, actionLabel]].map(([fn, label], i) => fn && /*#__PURE__*/React.createElement("button", {
+  }, onPickDate && /*#__PURE__*/React.createElement(DatePickButton, {
+    t: t,
+    label: pickLabel,
+    onPick: date => onPickDate(a, date)
+  }), [[altAction, altLabel], [action, actionLabel]].map(([fn, label], i) => fn && /*#__PURE__*/React.createElement("button", {
     key: i,
     type: "button",
     className: "jt-btn",
@@ -2536,8 +2630,14 @@ function ActionNeededPanel({
   onBump,
   onMarkNoReply,
   onMarkStepDone,
-  onSnooze
+  onSnooze,
+  onSetReminder,
+  onFollowUpDone
 }) {
+  const remindProps = {
+    onPickDate: (a, date) => onSetReminder(a.id, date),
+    pickLabel: "Remind me…"
+  };
   const items = useMemo(() => buildActionItems(apps), [apps]);
   if (items.total === 0) return null;
   const sectionLabel = (text, color) => /*#__PURE__*/React.createElement("div", {
@@ -2613,8 +2713,9 @@ function ActionNeededPanel({
     meta: `Follow-up was due ${formatDate(it.app.followUpDate)} — ${it.days} day${it.days === 1 ? "" : "s"} late`,
     metaColor: STATUS_COLOR.Rejected,
     onOpen: onOpen,
-    action: a => onBump(a.id),
-    actionLabel: "Bump to today"
+    ...remindProps,
+    action: a => onFollowUpDone(a.id),
+    actionLabel: "Done"
   }))), items.interviews.length > 0 && /*#__PURE__*/React.createElement("div", null, sectionLabel("Upcoming steps", STATUS_COLOR.Interview), items.interviews.map(it => /*#__PURE__*/React.createElement(PanelRow, {
     key: it.app.id,
     t: t,
@@ -2637,7 +2738,10 @@ function ActionNeededPanel({
       style: iconStyle(STATUS_COLOR["In Progress"])
     }),
     meta: it.days === 0 ? `Follow-up due today` : `Follow-up due ${formatDate(it.app.followUpDate)} — in ${it.days} day${it.days === 1 ? "" : "s"}`,
-    onOpen: onOpen
+    onOpen: onOpen,
+    ...remindProps,
+    action: a => onFollowUpDone(a.id),
+    actionLabel: "Done"
   }))), items.goneQuiet.length > 0 && /*#__PURE__*/React.createElement("div", null, sectionLabel("Gone quiet", t.muted), items.goneQuiet.map(it => /*#__PURE__*/React.createElement(PanelRow, {
     key: it.app.id,
     t: t,
@@ -2662,6 +2766,7 @@ function ActionNeededPanel({
     }),
     meta: `${it.app.status} · quiet ${it.days} days — a nudge keeps you top of mind`,
     onOpen: onOpen,
+    ...remindProps,
     action: a => onBump(a.id),
     actionLabel: "Checked in today"
   }))));
@@ -3442,7 +3547,7 @@ function FormModal({
     placeholder: "55 → €55.000"
   })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
     style: labelStyle
-  }, "Follow-up date"), /*#__PURE__*/React.createElement("input", {
+  }, "Follow-up reminder"), /*#__PURE__*/React.createElement("input", {
     type: "date",
     style: fieldStyle,
     value: data.followUpDate,
@@ -4036,7 +4141,7 @@ function DetailModal({
       marginBottom: 18,
       fontSize: 13
     }
-  }, app.applicationDeadline && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("strong", null, "Deadline:"), " ", formatDate(app.applicationDeadline)),  app.followUpDate && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("strong", null, "Follow up:"), " ", formatDate(app.followUpDate))), (app.contactName || app.contactEmail || app.url) && /*#__PURE__*/React.createElement("div", {
+  }, app.applicationDeadline && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("strong", null, "Deadline:"), " ", formatDate(app.applicationDeadline)),  app.followUpDate && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("strong", null, "Reminder:"), " ", formatDate(app.followUpDate))), (app.contactName || app.contactEmail || app.url) && /*#__PURE__*/React.createElement("div", {
     style: {
       marginBottom: 16,
       fontSize: 13,
@@ -4649,57 +4754,66 @@ function ExportView({
     }
   }, a.status))))))));
 }
-function printBarBlock(title, entries) {
-  const max = Math.max(1, ...entries.map(([, c]) => c));
-  return /*#__PURE__*/React.createElement("div", {
-    key: title,
-    style: {
-      flex: 1,
-      minWidth: 200
+/* ---------- printed job application report ---------- */
+// Every month from `from` to `to` as "YYYY-MM", so a month without applications still shows, as a gap.
+// ponytail: one column per month; ranges over ~2 years get thin columns, fine for "since my last appointment".
+function monthsInRange(from, to) {
+  const out = [];
+  let [y, m] = from.slice(0, 7).split("-").map(Number);
+  const [ty, tm] = to.slice(0, 7).split("-").map(Number);
+  while (y < ty || y === ty && m <= tm) {
+    out.push(y + "-" + String(m).padStart(2, "0"));
+    if (++m > 12) {
+      m = 1;
+      y++;
     }
-  }, /*#__PURE__*/React.createElement("div", {
+  }
+  return out;
+}
+function monthLabel(ym, opts) {
+  return new Date(ym + "-01T00:00:00").toLocaleDateString("en-GB", opts);
+}
+const PRINT_MUTED = "#666";
+const PRINT_LINE = "#ddd";
+function printHeading(text) {
+  return /*#__PURE__*/React.createElement("div", {
     style: {
-      fontSize: 11,
+      fontSize: 10.5,
       fontWeight: 700,
       textTransform: "uppercase",
-      letterSpacing: "0.03em",
-      color: "#555",
-      marginBottom: 6
+      letterSpacing: "0.04em",
+      color: PRINT_MUTED,
+      marginBottom: 10
     }
-  }, title), entries.map(([label, count]) => /*#__PURE__*/React.createElement("div", {
+  }, text);
+}
+function printTile(label, value, note) {
+  return /*#__PURE__*/React.createElement("div", {
     key: label,
     style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      marginBottom: 4,
-      fontSize: 11
-    }
-  }, /*#__PURE__*/React.createElement("div", {
-    style: {
-      width: 74,
-      flexShrink: 0
-    }
-  }, label), /*#__PURE__*/React.createElement("div", {
-    style: {
       flex: 1,
-      height: 8,
-      background: "#eee",
-      borderRadius: 4,
-      overflow: "hidden"
+      border: `1px solid ${PRINT_LINE}`,
+      borderRadius: 8,
+      padding: "10px 12px"
     }
   }, /*#__PURE__*/React.createElement("div", {
+    className: "jt-mono",
     style: {
-      width: `${count / max * 100}%`,
-      height: "100%",
-      background: "#111"
+      fontSize: 24,
+      fontWeight: 700,
+      lineHeight: 1.1
     }
-  })), /*#__PURE__*/React.createElement("div", {
+  }, value), /*#__PURE__*/React.createElement("div", {
     style: {
-      width: 20,
-      textAlign: "right"
+      fontSize: 11.5,
+      marginTop: 3
     }
-  }, count))));
+  }, label), note && /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 10.5,
+      color: PRINT_MUTED
+    }
+  }, note));
 }
 function PrintSheet({
   apps,
@@ -4712,99 +4826,283 @@ function PrintSheet({
     month: "long",
     year: "numeric"
   });
-  const monthCounts = {};
+  const funnel = buildFunnelStats(apps);
+  const pct = n => funnel.total ? `${Math.round(n / funnel.total * 100)}% of applications` : null;
+  const byMonth = {};
   const statusCounts = {};
   apps.forEach(a => {
-    const key = monthKey(a.dateApplied);
-    monthCounts[key] = (monthCounts[key] || 0) + 1;
+    const ym = a.dateApplied.slice(0, 7);
+    (byMonth[ym] = byMonth[ym] || []).push(a);
     statusCounts[a.status] = (statusCounts[a.status] || 0) + 1;
   });
-  const monthEntries = Object.entries(monthCounts);
-  const statusEntries = APPLICATION_STATUSES.filter(s => statusCounts[s]).map(s => [s, statusCounts[s]]);
+  const months = from && to && from <= to ? monthsInRange(from, to) : Object.keys(byMonth).sort();
+  const maxMonth = Math.max(1, ...months.map(m => (byMonth[m] || []).length));
+  const outcomes = APPLICATION_STATUSES.filter(s => statusCounts[s]).map(s => [s, statusCounts[s]]);
+  const cell = {
+    padding: "7px 8px",
+    verticalAlign: "top"
+  };
+  const sub = {
+    fontSize: 10.5,
+    color: PRINT_MUTED,
+    marginTop: 1
+  };
   return /*#__PURE__*/React.createElement("div", {
     className: "print-only",
     style: {
-      padding: 28,
-      color: "#111"
+      color: "#111",
+      fontSize: 12
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: {
-      fontSize: 18,
-      fontWeight: 700,
-      marginBottom: 2
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "flex-start",
+      gap: 16
     }
-  }, "Job Application Report", name ? " — " + name : ""), /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    className: "jt-mono",
+    style: {
+      fontSize: 22,
+      fontWeight: 700
+    }
+  }, "Job Application Report"), name && /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 14,
+      fontWeight: 600,
+      marginTop: 2
+    }
+  }, name), /*#__PURE__*/React.createElement("div", {
     style: {
       fontSize: 12,
-      color: "#555",
-      marginBottom: 18
+      color: PRINT_MUTED,
+      marginTop: 2
     }
-  }, "Generated ", today, " · ", formatDate(from), " – ", formatDate(to), " · ", apps.length, " applications"), apps.length > 0 && /*#__PURE__*/React.createElement("div", {
+  }, "Applications from ", formatDate(from), " to ", formatDate(to))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: PRINT_MUTED,
+      textAlign: "right",
+      whiteSpace: "nowrap"
+    }
+  }, "Generated", /*#__PURE__*/React.createElement("br", null), today)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      height: 3,
+      background: ACCENT,
+      margin: "12px 0 18px"
+    }
+  }), apps.length === 0 ? /*#__PURE__*/React.createElement("div", {
+    style: {
+      color: PRINT_MUTED
+    }
+  }, "No applications in this period.") : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
-      gap: 24,
-      flexWrap: "wrap",
-      marginBottom: 20,
-      pageBreakInside: "avoid"
+      gap: 10,
+      marginBottom: 20
     }
-  }, printBarBlock("Applications per month", monthEntries), statusEntries.length > 0 && printBarBlock("By status", statusEntries)), /*#__PURE__*/React.createElement("table", {
+  }, printTile("Applications", funnel.total), printTile("Responses", funnel.responded, pct(funnel.responded)), printTile("Reached interview", funnel.interviewed, pct(funnel.interviewed)), printTile("Offers", funnel.offers)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 28,
+      marginBottom: 22,
+      breakInside: "avoid"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 3,
+      minWidth: 0
+    }
+  }, printHeading("Applications per month"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "flex-end",
+      gap: 6,
+      height: 120,
+      borderBottom: `1px solid ${PRINT_LINE}`
+    }
+  }, months.map(m => {
+    const n = (byMonth[m] || []).length;
+    return /*#__PURE__*/React.createElement("div", {
+      key: m,
+      style: {
+        flex: 1,
+        minWidth: 0,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "flex-end",
+        height: "100%"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "jt-mono",
+      style: {
+        fontSize: 11,
+        fontWeight: 700,
+        marginBottom: 3,
+        color: n ? "#111" : PRINT_MUTED
+      }
+    }, n), /*#__PURE__*/React.createElement("div", {
+      style: {
+        width: "70%",
+        maxWidth: 46,
+        height: n ? `${n / maxMonth * 90}px` : 0,
+        background: ACCENT_DEEP,
+        borderRadius: "3px 3px 0 0"
+      }
+    }));
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      marginTop: 4
+    }
+  }, months.map(m => /*#__PURE__*/React.createElement("div", {
+    key: m,
+    style: {
+      flex: 1,
+      minWidth: 0,
+      textAlign: "center",
+      fontSize: 10.5,
+      color: PRINT_MUTED,
+      whiteSpace: "nowrap",
+      overflow: "hidden"
+    }
+  }, monthLabel(m, {
+    month: "short",
+    year: "2-digit"
+  }))))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 2,
+      minWidth: 0
+    }
+  }, printHeading("Outcomes"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      height: 14,
+      borderRadius: 4,
+      overflow: "hidden",
+      marginBottom: 10
+    }
+  }, outcomes.map(([s, n]) => /*#__PURE__*/React.createElement("div", {
+    key: s,
+    style: {
+      flex: n,
+      background: STATUS_COLOR[s]
+    }
+  }))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "grid",
+      gridTemplateColumns: "1fr 1fr",
+      columnGap: 14,
+      rowGap: 4
+    }
+  }, outcomes.map(([s, n]) => /*#__PURE__*/React.createElement("div", {
+    key: s,
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 6,
+      fontSize: 11
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      width: 8,
+      height: 8,
+      borderRadius: "50%",
+      background: STATUS_COLOR[s],
+      flexShrink: 0
+    }
+  }), s, /*#__PURE__*/React.createElement("span", {
+    className: "jt-mono",
+    style: {
+      fontWeight: 700
+    }
+  }, n)))))), /*#__PURE__*/React.createElement("table", {
     style: {
       width: "100%",
-      borderCollapse: "collapse",
-      fontSize: 12
+      borderCollapse: "collapse"
     }
   }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", {
     style: {
       borderBottom: "2px solid #111",
-      textAlign: "left"
+      textAlign: "left",
+      fontSize: 11
     }
-  }, /*#__PURE__*/React.createElement("th", {
+  }, [["Date", 78], ["Company", "25%"], ["Position", "27%"], ["Method", "20%"], ["Outcome", "16%"]].map(([h, w]) => /*#__PURE__*/React.createElement("th", {
+    key: h,
     style: {
-      padding: "6px 8px"
+      ...cell,
+      width: w
     }
-  }, "Date"), /*#__PURE__*/React.createElement("th", {
+  }, h)))), /*#__PURE__*/React.createElement("tbody", null, Object.keys(byMonth).sort().reverse().map(m => /*#__PURE__*/React.createElement(React.Fragment, {
+    key: m
+  }, /*#__PURE__*/React.createElement("tr", {
     style: {
-      padding: "6px 8px"
-    }
-  }, "Company"), /*#__PURE__*/React.createElement("th", {
-    style: {
-      padding: "6px 8px"
-    }
-  }, "Position"), /*#__PURE__*/React.createElement("th", {
-    style: {
-      padding: "6px 8px"
-    }
-  }, "Method"), /*#__PURE__*/React.createElement("th", {
-    style: {
-      padding: "6px 8px"
-    }
-  }, "Status"))), /*#__PURE__*/React.createElement("tbody", null, apps.map(a => /*#__PURE__*/React.createElement("tr", {
-    key: a.id,
-    style: {
-      borderBottom: "1px solid #ccc"
+      background: "#f4f2ec",
+      breakAfter: "avoid"
     }
   }, /*#__PURE__*/React.createElement("td", {
+    colSpan: 5,
     style: {
       padding: "6px 8px",
-      whiteSpace: "nowrap"
+      fontWeight: 700
     }
-  }, formatDate(a.dateApplied)), /*#__PURE__*/React.createElement("td", {
+  }, monthLabel(m, {
+    month: "long",
+    year: "numeric"
+  }), /*#__PURE__*/React.createElement("span", {
     style: {
-      padding: "6px 8px"
+      fontWeight: 400,
+      color: PRINT_MUTED
     }
-  }, a.company), /*#__PURE__*/React.createElement("td", {
-    style: {
-      padding: "6px 8px"
-    }
-  }, a.role), /*#__PURE__*/React.createElement("td", {
-    style: {
-      padding: "6px 8px"
-    }
-  }, a.method), /*#__PURE__*/React.createElement("td", {
-    style: {
-      padding: "6px 8px"
-    }
-  }, a.status))))));
+  }, " · ", byMonth[m].length, byMonth[m].length === 1 ? " application" : " applications"))), byMonth[m].map(a => {
+    const rounds = maxLoggedRound(a);
+    return /*#__PURE__*/React.createElement("tr", {
+      key: a.id,
+      style: {
+        borderBottom: `1px solid ${PRINT_LINE}`
+      }
+    }, /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...cell,
+        whiteSpace: "nowrap"
+      }
+    }, formatDate(a.dateApplied)), /*#__PURE__*/React.createElement("td", {
+      style: cell
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontWeight: 600
+      }
+    }, a.company), a.location && /*#__PURE__*/React.createElement("div", {
+      style: sub
+    }, a.location)), /*#__PURE__*/React.createElement("td", {
+      style: cell
+    }, a.role), /*#__PURE__*/React.createElement("td", {
+      style: cell
+    }, a.method), /*#__PURE__*/React.createElement("td", {
+      style: cell
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: 6
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        width: 8,
+        height: 8,
+        borderRadius: "50%",
+        background: STATUS_COLOR[a.status],
+        flexShrink: 0
+      }
+    }), a.status), rounds > 0 && /*#__PURE__*/React.createElement("div", {
+      style: {
+        ...sub,
+        paddingLeft: 14
+      }
+    }, rounds === 1 ? "1 interview" : `${rounds} interviews`)));
+  })))))));
 }
 try {
   const root = ReactDOM.createRoot(document.getElementById("root"));

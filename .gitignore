@@ -1,5 +1,8 @@
 # Tracker backups contain real applications and personal notes — never commit them
 job-tracker-backup-*.json
+# The live copy for Claude holds the same real data; its brief stays local too
+job-tracker-live.json
+job-tracker-live-file.md
 
 # Local Claude Code settings (personal permissions)
 .claude/settings.local.json

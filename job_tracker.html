@@ -453,13 +453,15 @@ const DARK = {
   shadow: "0 24px 60px rgba(0,0,0,0.55)",
   overlay: "rgba(0,0,0,0.6)"
 };
-const STATUS_OPTIONS = ["To Apply", "Applied", "Speculative", "In Progress", "No Reply", "Interview", "Talent Pool", "On Hold", "Rejected", "Offer", "Withdrawn"];
+// "Withdrawn" = you pulled out. "Role Cancelled" = the company scrapped the job: a reply, not a
+// rejection of you and not your choice, which matters on the report a caseworker reads.
+const STATUS_OPTIONS = ["To Apply", "Applied", "Speculative", "In Progress", "No Reply", "Interview", "Talent Pool", "On Hold", "Rejected", "Offer", "Withdrawn", "Role Cancelled"];
 const APPLICATION_STATUSES = STATUS_OPTIONS.filter(s => s !== "To Apply");
 // Live but deliberately dormant: the company has spoken and the ball is in their
 // court for months, not weeks. Never nagged on the 14-day stale rule.
 const HOLDING_STATUSES = ["Talent Pool", "On Hold"];
 const METHOD_OPTIONS = ["Online Application", "Email", "LinkedIn Easy Apply", "Recruiter", "Speculative"];
-const RESPONDED_STATUSES = ["In Progress", "Interview", "Talent Pool", "On Hold", "Rejected", "Offer", "Withdrawn"];
+const RESPONDED_STATUSES = ["In Progress", "Interview", "Talent Pool", "On Hold", "Rejected", "Offer", "Withdrawn", "Role Cancelled"];
 
 /* ---------- location autocomplete data ----------
    Remote options are always pinned at the top of the suggestions.
@@ -487,7 +489,8 @@ const STATUS_COLOR = {
   Interview: "#6B5B95",
   Rejected: "#9B5550",
   Offer: "#3C7A5E",
-  Withdrawn: "#8A877C"
+  Withdrawn: "#8A877C",
+  "Role Cancelled": "#4592AC" // neutral blue: not red (rejected), not green (offer)
 };
 
 /* ---------- first run ----------
@@ -516,6 +519,42 @@ function todayIfEmpty(value, setter) {
     if (!value) setter(todayISO());
   };
 }
+/* ---------- live copy for Claude ----------
+   A JSON file the app rewrites after every change, so a Claude Code chat on this PC can read
+   current data without a manual backup. Write-only: the app never reads it back, so nothing done
+   to the file can change the app. Needs the File System Access API (Chrome, Edge; Brave behind a
+   flag). The file handle lives in IndexedDB, because handles can't go in localStorage. */
+const LIVE_SUPPORTED = typeof window.showSaveFilePicker === "function";
+const LIVE_DEBOUNCE_MS = 800;
+function liveIdb(mode, fn) {
+  return new Promise((resolve, reject) => {
+    // Own database name, so the Life Plan app never shares this handle when both run from file://.
+    const open = indexedDB.open("jobtracker", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("kv");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction("kv", mode);
+      const req = fn(tx.objectStore("kv"));
+      tx.oncomplete = () => {
+        db.close();
+        resolve(req.result);
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
+    };
+  });
+}
+// The backup file's contents. The live copy is the same plus a freshness stamp.
+function backupPayload(apps) {
+  return {
+    exportedAt: new Date().toISOString(),
+    applications: apps
+  };
+}
+
 /* ---------- Apple browsers ----------
    Safari deletes a site's saved data after 7 days of browser use without a visit (WebKit's
    tracking protection). iPhone/iPad browsers all run on WebKit, so they get the same note.
@@ -1419,6 +1458,8 @@ function JobTracker() {
   const [lastExport, setLastExport] = useState(null);
   const [backupDismissed, setBackupDismissed] = useState(false);
   const [appleNoteDismissed, setAppleNoteDismissed] = useState(true);
+  const [liveState, setLiveState] = useState(LIVE_SUPPORTED ? "off" : "none"); // off | on | paused | none
+  const liveHandle = useRef(null);
   const [profile, setProfile] = useState({
     name: "",
     headline: ""
@@ -1489,6 +1530,39 @@ function JobTracker() {
     const timer = setTimeout(() => setToast(null), 3200);
     return () => clearTimeout(timer);
   }, [toast]);
+  // Live copy: find last time's linked file. Some browsers keep the write permission across
+  // restarts; Brave usually asks again, which shows as "paused" until Reconnect.
+  useEffect(() => {
+    if (!LIVE_SUPPORTED) return;
+    (async () => {
+      try {
+        const handle = await liveIdb("readonly", s => s.get("live"));
+        if (!handle) return;
+        liveHandle.current = handle;
+        setLiveState((await handle.queryPermission({
+          mode: "readwrite"
+        })) === "granted" ? "on" : "paused");
+      } catch (e) {}
+    })();
+  }, []);
+  // Rewrite the whole file after every change, debounced so a burst of changes writes once.
+  // Waits for `loaded`: the empty list the app starts with must never overwrite the file.
+  useEffect(() => {
+    if (!loaded || liveState !== "on") return;
+    const timer = setTimeout(async () => {
+      try {
+        const w = await liveHandle.current.createWritable();
+        await w.write(JSON.stringify({
+          liveCopyWritten: new Date().toISOString(),
+          ...backupPayload(apps)
+        }, null, 2));
+        await w.close();
+      } catch (e) {
+        setLiveState("paused"); // permission revoked or file moved: wait for Reconnect, don't crash
+      }
+    }, LIVE_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [apps, liveState, loaded]);
   async function persist(next) {
     setApps(next);
     await storage.set("applications", JSON.stringify(next));
@@ -1606,15 +1680,46 @@ function JobTracker() {
     setToast("Reminders back on.");
   }
   function handleExport() {
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      applications: apps
-    };
+    const payload = backupPayload(apps);
     downloadFile(`job-tracker-backup-${todayISO()}.json`, JSON.stringify(payload, null, 2), "application/json");
     setLastExport(todayISO());
     storage.set("lastExport", todayISO());
     setToast("Backup downloaded.");
   }
+  // Live-copy buttons. The save dialog and requestPermission only work straight from a click.
+  async function liveAction(fn) {
+    try {
+      await fn();
+    } catch (e) {
+      if (e.name !== "AbortError") setToast(`Live copy: ${e.message}`);
+    }
+  }
+  const handleLiveLink = () => liveAction(async () => {
+    const handle = await window.showSaveFilePicker({
+      suggestedName: "job-tracker-live.json",
+      types: [{
+        description: "JSON",
+        accept: {
+          "application/json": [".json"]
+        }
+      }]
+    });
+    await liveIdb("readwrite", s => s.put(handle, "live"));
+    liveHandle.current = handle;
+    setLiveState("on");
+    setToast("Live copy linked. It updates whenever your applications change.");
+  });
+  const handleLiveReconnect = () => liveAction(async () => {
+    if ((await liveHandle.current.requestPermission({
+      mode: "readwrite"
+    })) === "granted") setLiveState("on");
+  });
+  const handleLiveUnlink = () => liveAction(async () => {
+    await liveIdb("readwrite", s => s.delete("live"));
+    liveHandle.current = null;
+    setLiveState("off");
+    setToast("Live copy unlinked. The file stays where it is.");
+  });
   function handleImportFileSelected(e) {
     const file = e.target.files && e.target.files[0];
     e.target.value = "";
@@ -1854,7 +1959,9 @@ function JobTracker() {
     onMarkStepDone: handleMarkStepDone,
     onSnooze: handleSnooze,
     onSetReminder: handleSetReminder,
-    onFollowUpDone: handleFollowUpDone
+    onFollowUpDone: handleFollowUpDone,
+    livePaused: liveState === "paused",
+    onLiveReconnect: handleLiveReconnect
   }), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "grid",
@@ -1963,7 +2070,11 @@ function JobTracker() {
     onExportTo: setExportTo,
     onPrint: triggerPrint,
     onExport: handleExport,
-    onImportClick: () => fileInputRef.current && fileInputRef.current.click()
+    onImportClick: () => fileInputRef.current && fileInputRef.current.click(),
+    liveState: liveState,
+    onLiveLink: handleLiveLink,
+    onLiveReconnect: handleLiveReconnect,
+    onLiveUnlink: handleLiveUnlink
   })), /*#__PURE__*/React.createElement("input", {
     ref: fileInputRef,
     type: "file",
@@ -2236,9 +2347,9 @@ const HOLDING_CHECK_IN_DAYS = 60;
 // the next prompt is only worth having once the company's situation could have changed.
 const SNOOZE_DAYS = 30;
 const SPECULATIVE_SNOOZE_DAYS = 90;
-const PANEL_INACTIVE_STATUSES = ["Rejected", "Withdrawn", "Offer"];
+const PANEL_INACTIVE_STATUSES = ["Rejected", "Withdrawn", "Offer", "Role Cancelled"];
 // What "Archive closed" sweeps up: finished, with nothing left to act on.
-const CLOSED_STATUSES = ["Rejected", "No Reply", "Withdrawn"];
+const CLOSED_STATUSES = ["Rejected", "No Reply", "Withdrawn", "Role Cancelled"];
 function buildActionItems(apps) {
   const active = apps.filter(a => !PANEL_INACTIVE_STATUSES.includes(a.status));
   const overdue = [];
@@ -2406,7 +2517,7 @@ const SANKEY_END = {
   Speculative: "Awaiting Reply",
   Interview: "In Progress"
 };
-const SANKEY_ORDER = ["Offer", "In Progress", "Talent Pool", "On Hold", "Awaiting Reply", "Withdrawn", "Rejected", "No Reply"];
+const SANKEY_ORDER = ["Offer", "In Progress", "Talent Pool", "On Hold", "Awaiting Reply", "Withdrawn", "Role Cancelled", "Rejected", "No Reply"];
 function buildSankey(apps) {
   const reached = [],
     ends = [];
@@ -2632,14 +2743,17 @@ function ActionNeededPanel({
   onMarkStepDone,
   onSnooze,
   onSetReminder,
-  onFollowUpDone
+  onFollowUpDone,
+  livePaused,
+  onLiveReconnect
 }) {
   const remindProps = {
     onPickDate: (a, date) => onSetReminder(a.id, date),
     pickLabel: "Remind me…"
   };
   const items = useMemo(() => buildActionItems(apps), [apps]);
-  if (items.total === 0) return null;
+  const total = items.total + (livePaused ? 1 : 0);
+  if (total === 0) return null;
   const sectionLabel = (text, color) => /*#__PURE__*/React.createElement("div", {
     style: {
       fontSize: 11,
@@ -2691,7 +2805,37 @@ function ActionNeededPanel({
       background: items.overdue.length ? STATUS_COLOR.Rejected : t.cardDim,
       color: items.overdue.length ? "#fff" : t.muted
     }
-  }, items.total)), items.closingSoon.length > 0 && /*#__PURE__*/React.createElement("div", null, sectionLabel("Closing soon", STATUS_COLOR["To Apply"]), items.closingSoon.map(it => /*#__PURE__*/React.createElement(PanelRow, {
+  }, total)), livePaused && /*#__PURE__*/React.createElement("div", null, sectionLabel("Live copy for Claude", t.muted), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 10,
+      padding: "7px 0"
+    }
+  }, /*#__PURE__*/React.createElement(IconRefresh, {
+    size: 16,
+    style: iconStyle(t.muted)
+  }), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 0,
+      fontSize: 12.5,
+      color: t.muted
+    }
+  }, "Paused, usually because the browser restarted. Reconnect to keep the file up to date."), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "jt-btn",
+    onClick: onLiveReconnect,
+    style: {
+      padding: "4px 10px",
+      borderRadius: 6,
+      border: `1px solid ${t.border}`,
+      background: t.cardDim,
+      color: t.ink,
+      fontSize: 12,
+      whiteSpace: "nowrap"
+    }
+  }, "Reconnect"))), items.closingSoon.length > 0 && /*#__PURE__*/React.createElement("div", null, sectionLabel("Closing soon", STATUS_COLOR["To Apply"]), items.closingSoon.map(it => /*#__PURE__*/React.createElement(PanelRow, {
     key: it.app.id,
     t: t,
     item: it,
@@ -3640,6 +3784,9 @@ const TERMINAL_STATUSES = {
   Withdrawn: {
     kind: "withdrawn"
   },
+  "Role Cancelled": {
+    kind: "withdrawn"
+  },
   Offer: {
     kind: "offer"
   },
@@ -4398,6 +4545,81 @@ function ConfirmImportModal({
     }
   }, "Replace data"))));
 }
+const LIVE_LABEL = {
+  on: "updating",
+  paused: "paused",
+  off: "not linked",
+  none: "not available"
+};
+// Backup & restore → "Live copy for Claude": link, reconnect or unlink the file, with its status.
+function LiveCopySection({
+  t,
+  state,
+  onLink,
+  onReconnect,
+  onUnlink
+}) {
+  const colour = state === "on" ? STATUS_COLOR.Offer : state === "paused" ? STATUS_COLOR["In Progress"] : t.muted;
+  const button = (primary, onClick, label) => /*#__PURE__*/React.createElement("button", {
+    key: label,
+    type: "button",
+    onClick: onClick,
+    className: "jt-btn",
+    style: {
+      background: primary ? ACCENT : t.cardBg,
+      color: primary ? ACCENT_TEXT : t.ink,
+      border: primary ? "none" : `1px solid ${t.border}`,
+      borderRadius: 8,
+      padding: "8px 14px",
+      fontSize: 13,
+      fontWeight: 600
+    }
+  }, label);
+  return /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 18,
+      paddingTop: 16,
+      borderTop: `1px solid ${t.border}`
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 10,
+      marginBottom: 6
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 14,
+      fontWeight: 600,
+      color: t.ink
+    }
+  }, "Live copy for Claude"), /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 11.5,
+      fontWeight: 600,
+      padding: "1px 9px",
+      borderRadius: 10,
+      border: `1px solid ${colour}`,
+      color: colour
+    }
+  }, LIVE_LABEL[state])), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      color: t.muted,
+      lineHeight: 1.5,
+      marginBottom: state === "none" ? 0 : 12
+    }
+  }, state !== "none" ? "A JSON file on this computer that the app rewrites whenever your applications change, so a Claude Code chat can read your current data. The app only ever writes it and never reads it back." :
+  // The Brave steps only make sense in Brave; this page is public, so other browsers get a plain note.
+  navigator.brave ? "This browser has the feature switched off. In Brave, open brave://flags/#file-system-access-api, set it to Enabled, relaunch Brave, then come back here." : "This browser can't write files directly. It works in Chrome and Edge, and in Brave after switching on a setting."), state !== "none" && /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 10,
+      flexWrap: "wrap"
+    }
+  }, state === "off" && button(true, onLink, "Link live file"), state === "paused" && button(true, onReconnect, "Reconnect live file"), state !== "off" && button(false, onUnlink, "Unlink")));
+}
 function ExportView({
   t,
   profile,
@@ -4412,7 +4634,11 @@ function ExportView({
   onExportTo,
   onPrint,
   onExport,
-  onImportClick
+  onImportClick,
+  liveState,
+  onLiveLink,
+  onLiveReconnect,
+  onLiveUnlink
 }) {
   const [colourDraft, setColourDraft] = useState("");
   const [colourError, setColourError] = useState(false);
@@ -4592,7 +4818,13 @@ function ExportView({
     }
   }, /*#__PURE__*/React.createElement(IconUpload, {
     size: 16
-  }), " Import data (.json)"))), /*#__PURE__*/React.createElement(Card, {
+  }), " Import data (.json)")), /*#__PURE__*/React.createElement(LiveCopySection, {
+    t: t,
+    state: liveState,
+    onLink: onLiveLink,
+    onReconnect: onLiveReconnect,
+    onUnlink: onLiveUnlink
+  })), /*#__PURE__*/React.createElement(Card, {
     t: t,
     title: "Job application report"
   }, /*#__PURE__*/React.createElement("div", {

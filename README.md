@@ -20,7 +20,7 @@ Your applications are saved in your browser's local storage, on your own compute
 
 ## What it does
 
-- Track each application from **To Apply** through **Applied** or **Speculative**, numbered interview rounds, and the outcome. **Talent Pool** and **On Hold** cover processes that are parked rather than dead.
+- Track each application from **To Apply** through **Applied** or **Speculative**, numbered interview rounds, and the outcome. **Talent Pool** and **On Hold** cover processes that are parked rather than dead, and **Role Cancelled** covers jobs the company scrapped, so they don't count as rejections or as you pulling out.
 - An **Action Needed** panel for closing deadlines, overdue follow-ups, upcoming interviews, and applications that have gone quiet. **Not now** quiets an entry for a while without pretending you contacted anyone, and **Remind me…** lets you pick your own date, such as "they'll be hiring again in January". Speculative applications wait 90 days before nudging you at all.
 - A **funnel** showing your response rate by application method and how far you get through interview rounds.
 - A **flow diagram** (a Sankey chart) of where your applications went: no reply, rejected after the 2nd interview, offer, and so on. Hover over an end point to see which companies are in it. Save it as an image to share; the image doesn't include company names.
